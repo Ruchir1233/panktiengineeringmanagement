@@ -60,3 +60,16 @@ export interface EmployeeAdvance {
   created_at: string;
   user_id?: string;
 }
+
+export interface SalaryPayment {
+  id: string;
+  employee_id: string;
+  month: string;
+  gross: number;
+  advance_deducted: number;
+  net_paid: number;
+  paid_on: string;
+  notes?: string | null;
+  created_at: string;
+  user_id?: string;
+}

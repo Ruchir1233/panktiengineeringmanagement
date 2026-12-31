@@ -8,7 +8,9 @@ import { toast } from 'sonner';
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    try { return localStorage.getItem('pankti_auth') === 'true'; } catch { return false; }
+  });
 
   // Check if user is already logged in
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
-import { Customer, Payment, Employee, Attendance, EmployeeAdvance } from '@/types';
+import { Customer, Payment, Employee, Attendance, EmployeeAdvance, SalaryPayment } from '@/types';
+import { monthRange } from '@/lib/payroll';
 
 // Helper functions for database operations
 export const getCustomers = async (): Promise<Customer[]> => {
@@ -362,8 +363,7 @@ export const getAttendance = async (employeeId?: string, month?: number, year?: 
   }
 
   if (month !== undefined && year !== undefined) {
-    const startDate = new Date(year, month, 1).toISOString().split('T')[0];
-    const endDate = new Date(year, month + 1, 0).toISOString().split('T')[0];
+    const { start: startDate, end: endDate } = monthRange(year, month);
     query = query.gte('date', startDate).lte('date', endDate);
   }
 
@@ -486,3 +486,58 @@ export const addEmployeeAdvance = async (advance: Omit<EmployeeAdvance, 'id' | '
   return data as unknown as EmployeeAdvance;
 };
 
+
+export const deleteEmployeeAdvance = async (id: string): Promise<boolean> => {
+  const { error } = await supabase.from('employee_advances' as any).delete().eq('id', id);
+  if (error) { console.error('Error deleting advance:', error); return false; }
+  return true;
+};
+
+// Payroll helpers (all return { data, error } so the UI can show a setup hint if tables are missing)
+export const fetchAttendanceRange = async (start: string, end: string) => {
+  const { data, error } = await supabase.from('attendance' as any).select('*').gte('date', start).lte('date', end);
+  return { data: (data || []) as unknown as Attendance[], error };
+};
+
+export const saveAttendance = async (employeeId: string, date: string, type: Attendance['attendance_type'], hours: number | null) => {
+  const { data, error } = await supabase
+    .from('attendance' as any)
+    .upsert([{ employee_id: employeeId, date, attendance_type: type, hours, user_id: '00000000-0000-0000-0000-000000000000' }], { onConflict: 'employee_id,date' })
+    .select()
+    .single();
+  return { data: data as unknown as Attendance | null, error };
+};
+
+export const clearAttendance = async (employeeId: string, date: string) => {
+  const { error } = await supabase.from('attendance' as any).delete().eq('employee_id', employeeId).eq('date', date);
+  return { error };
+};
+
+export const fetchSalaryPayments = async () => {
+  const { data, error } = await supabase.from('salary_payments' as any).select('*').order('paid_on', { ascending: false });
+  return { data: (data || []) as unknown as SalaryPayment[], error };
+};
+
+export const saveSalaryPayment = async (p: Omit<SalaryPayment, 'id' | 'created_at'>) => {
+  const { data, error } = await supabase
+    .from('salary_payments' as any)
+    .upsert([{ ...p, user_id: '00000000-0000-0000-0000-000000000000' }], { onConflict: 'employee_id,month' })
+    .select()
+    .single();
+  return { data: data as unknown as SalaryPayment | null, error };
+};
+
+export const deleteSalaryPayment = async (id: string) => {
+  const { error } = await supabase.from('salary_payments' as any).delete().eq('id', id);
+  return { error };
+};
+
+export const fetchEmployeesRaw = async () => {
+  const { data, error } = await supabase.from('employees' as any).select('*').order('name', { ascending: true });
+  return { data: (data || []) as unknown as Employee[], error };
+};
+
+export const fetchAdvancesRaw = async () => {
+  const { data, error } = await supabase.from('employee_advances' as any).select('*').order('date', { ascending: false });
+  return { data: (data || []) as unknown as EmployeeAdvance[], error };
+};
