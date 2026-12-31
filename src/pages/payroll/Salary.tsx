@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { CheckCircle2, MessageCircle, PlayCircle, Undo2, ChevronRight } from 'lucide-react';
+import { FileText, MessageCircle, PlayCircle, Undo2, ChevronRight } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import EmployeeCalendar, { CalendarLegend } from '@/components/payroll/EmployeeCalendar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { generateSalaryReport } from '@/lib/salaryReport';
 import { deleteSalaryPayment, saveSalaryPayment } from '@/lib/supabase';
 import { usePayroll } from '@/hooks/usePayroll';
 import { advanceBalance, money, monthLabel, summarize, wa, ymd, MonthSummary } from '@/lib/payroll';
 import { Employee, SalaryPayment } from '@/types';
-import { Empty, Loading, MonthPicker, PageHead, SetupNeeded, Stat, useMonth } from '@/components/payroll/common';
+import { Empty, Loading, MonthPicker, PageHead, SetupNeeded, useMonth } from '@/components/payroll/common';
 
 const breakdown = (s: MonthSummary) => {
   const parts: string[] = [];
@@ -50,35 +51,30 @@ const Salary = () => {
   const rows = useMemo(() => employees.map(emp => {
     const s = summarize(emp, attendance);
     const paid = payments.find((p: SalaryPayment) => p.employee_id === emp.id && p.month === key);
-    // Advance owed before this month's payment (when already paid, add this month's cut back)
+    // Advance owed before this month's payment (when already saved, add this month's cut back)
     const owed = advanceBalance(advances, payments, emp.id) + (paid ? Number(paid.advance_deducted) : 0);
     return { emp, s, paid, owed };
   }), [employees, attendance, payments, advances, key]);
 
-  const deductionFor = (r: typeof rows[number]) => {
+  type Row = typeof rows[number];
+  const deductionFor = (r: Row) => {
     if (r.paid) return Number(r.paid.advance_deducted);
     const typed = deductions[r.emp.id];
     const v = typed === undefined ? Math.min(r.owed, r.s.gross) : parseFloat(typed);
     if (isNaN(v) || v < 0) return 0;
     return Math.min(v, r.owed, r.s.gross);
   };
+  // What is shown on the Salary page is only what has been saved
+  const saved = rows.filter(r => r.paid);
+  const pending = rows.filter(r => !r.paid && r.s.gross > 0);
+  const savedGross = saved.reduce((t, r) => t + Number(r.paid!.gross), 0);
+  const savedCut = saved.reduce((t, r) => t + Number(r.paid!.advance_deducted), 0);
+  const savedNet = saved.reduce((t, r) => t + Number(r.paid!.net_paid), 0);
+  const runNet = rows.reduce((t, r) => t + (r.s.gross - deductionFor(r)), 0);
+  const pendingNet = pending.reduce((t, r) => t + (r.s.gross - deductionFor(r)), 0);
 
-  const pay = async (r: typeof rows[number]) => {
-    if (r.s.gross <= 0 && !confirm(`${r.emp.name} has no salary this month. Mark as paid anyway?`)) return;
-    const deduct = deductionFor(r);
-    setBusy(r.emp.id);
-    const { error } = await saveSalaryPayment({
-      employee_id: r.emp.id, month: key, gross: r.s.gross, advance_deducted: deduct,
-      net_paid: r.s.gross - deduct, paid_on: ymd(new Date()), notes: null,
-    });
-    setBusy(null);
-    if (error) return toast.error('Could not save. Try again.');
-    toast.success(`Salary marked paid for ${r.emp.name}`);
-    reload(true);
-  };
-
-  const undo = async (r: typeof rows[number]) => {
-    if (!r.paid || !confirm(`Undo the payment for ${r.emp.name}? The advance cut will go back to their balance.`)) return;
+  const undo = async (r: Row) => {
+    if (!r.paid || !confirm(`Undo saved salary for ${r.emp.name}? The advance cut will go back to their balance.`)) return;
     setBusy(r.emp.id);
     const { error } = await deleteSalaryPayment(r.paid.id);
     setBusy(null);
@@ -87,7 +83,6 @@ const Salary = () => {
   };
 
   const saveRun = async () => {
-    const pending = rows.filter(r => !r.paid && r.s.gross > 0);
     if (pending.length === 0) return;
     setRunSaving(true);
     const results = await Promise.all(pending.map(r => {
@@ -104,89 +99,85 @@ const Salary = () => {
     reload(true);
   };
 
-  const totalNet = rows.reduce((t, r) => t + (r.s.gross - deductionFor(r)), 0);
-  const unpaidNet = rows.filter(r => !r.paid).reduce((t, r) => t + (r.s.gross - deductionFor(r)), 0);
+  const report = () => {
+    if (saved.length === 0) return toast.info('Save the payroll first, then generate the report');
+    generateSalaryReport(key, saved.map(r => ({
+      name: r.emp.name, days: r.s.payableDays, otHours: r.s.otHours, wage: Number(r.emp.daily_wage),
+      gross: Number(r.paid!.gross), advance: Number(r.paid!.advance_deducted), net: Number(r.paid!.net_paid),
+    })));
+  };
 
   if (setupNeeded) return <SetupNeeded />;
   if (loading) return <Loading />;
 
+  const days = (n: number) => (n % 1 === 0 ? String(n) : n.toFixed(1));
+
   return (
     <div className="space-y-5">
-      <PageHead title="Salary" subtitle="Check, cut advance, mark paid, send slip">
+      <PageHead title="Salary" subtitle="Run payroll to calculate, save to record">
         <MonthPicker year={year} month={month} onChange={setMonth} />
-        <Button className="gap-1.5" onClick={() => setRunOpen(true)} disabled={employees.length === 0}>
-          <PlayCircle className="h-4 w-4" />Run payroll
-        </Button>
       </PageHead>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <Button size="lg" className="h-12 gap-2 text-base" onClick={() => setRunOpen(true)} disabled={employees.length === 0}>
+          <PlayCircle className="h-5 w-5" />Run payroll
+        </Button>
+        <Button size="lg" variant="outline" className="h-12 gap-2 text-base" onClick={report} disabled={saved.length === 0}>
+          <FileText className="h-5 w-5" />PDF report
+        </Button>
+      </div>
 
       {employees.length === 0 ? (
         <Empty title="Add employees first." />
+      ) : saved.length === 0 ? (
+        <Empty title={`No payroll saved for ${monthLabel(key)} yet.`}>
+          <p className="text-sm text-muted-foreground">Tap <b>Run payroll</b> to see everyone's salary, check it and save it.</p>
+        </Empty>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3">
-            <Stat label="Total net pay" value={money(totalNet)} tone="blue" />
-            <Stat label="Still to pay" value={money(unpaidNet)} tone="amber" />
+          <div className="overflow-hidden rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 p-5 text-white shadow-sm">
+            <p className="text-xs font-medium opacity-80">Total to pay · {monthLabel(key)}</p>
+            <p className="mt-1 text-4xl font-bold tracking-tight">{money(savedNet)}</p>
+            <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/20 pt-3 text-center">
+              <div><p className="text-base font-semibold">{money(savedGross)}</p><p className="text-[11px] opacity-75">Earned</p></div>
+              <div><p className="whitespace-nowrap text-base font-semibold">{savedCut > 0 ? `−${money(savedCut)}` : '—'}</p><p className="text-[11px] opacity-75">Advance cut</p></div>
+              <div><p className="text-base font-semibold">{saved.length}</p><p className="text-[11px] opacity-75">Employees</p></div>
+            </div>
           </div>
 
-          <div className="space-y-4">
-            {rows.map(r => {
-              const deduct = deductionFor(r);
-              const net = r.s.gross - deduct;
+          {pending.length > 0 && (
+            <button onClick={() => setRunOpen(true)} className="w-full rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-sm text-amber-900">
+              <b>{pending.length} employee{pending.length > 1 ? 's' : ''}</b> not saved yet ({money(pendingNet)}). Tap to run payroll.
+            </button>
+          )}
+
+          <div className="space-y-3">
+            {saved.map(r => {
+              const p = r.paid!;
               return (
-                <div key={r.emp.id} className="overflow-hidden rounded-2xl border bg-background shadow-sm">
-                  <div className="flex items-start justify-between gap-3 p-4">
+                <div key={r.emp.id} className="rounded-2xl border bg-background p-4 shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="truncate text-base font-semibold">{r.emp.name}</p>
+                      <p className="truncate text-lg font-semibold">{r.emp.name}</p>
                       <p className="text-sm text-muted-foreground">{breakdown(r.s)}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {r.s.payableDays % 1 === 0 ? r.s.payableDays : r.s.payableDays.toFixed(2)} paid days × {money(Number(r.emp.daily_wage))}
-                        {r.s.ot > 0 && ` (OT days at ${Number(r.emp.overtime_rate)}x)`}
-                      </p>
                     </div>
-                    <p className="shrink-0 text-right text-lg font-bold">{money(r.s.gross)}</p>
-                  </div>
-
-                  <div className="space-y-2.5 border-t bg-muted/30 p-4 text-sm">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="font-medium">Advance cut</p>
-                        <p className="text-xs text-muted-foreground">Owed: {money(r.owed)}</p>
-                      </div>
-                      {r.paid || r.owed === 0 ? (
-                        <p className="font-semibold text-rose-600">{deduct > 0 ? `−${money(deduct)}` : '—'}</p>
-                      ) : (
-                        <Input
-                          type="number"
-                          inputMode="decimal"
-                          className="h-10 w-32 text-right"
-                          value={deductions[r.emp.id] ?? String(Math.min(r.owed, r.s.gross))}
-                          onChange={e => setDeductions(d => ({ ...d, [r.emp.id]: e.target.value }))}
-                        />
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between border-t pt-2.5">
-                      <p className="font-semibold">Net pay</p>
-                      <p className="text-xl font-bold text-emerald-700">{money(net)}</p>
+                    <div className="text-right">
+                      <p className="text-2xl font-bold leading-none text-emerald-700">{money(Number(p.net_paid))}</p>
+                      <p className="mt-1 text-[11px] text-muted-foreground">net pay</p>
                     </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2 border-t p-3">
-                    {r.paid ? (
-                      <>
-                        <span className="mr-auto inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1.5 text-sm font-medium text-emerald-800">
-                          <CheckCircle2 className="h-4 w-4" />Paid on {format(new Date(r.paid.paid_on + 'T00:00:00'), 'd MMM')}
-                        </span>
-                        <Button variant="ghost" size="sm" className="gap-1.5" disabled={busy === r.emp.id} onClick={() => undo(r)}>
-                          <Undo2 className="h-4 w-4" />Undo
-                        </Button>
-                      </>
-                    ) : (
-                      <Button className="mr-auto" disabled={busy === r.emp.id} onClick={() => pay(r)}>
-                        {busy === r.emp.id ? 'Saving…' : `Mark ${money(net)} as paid`}
-                      </Button>
-                    )}
-                    <Button asChild variant="outline" size="sm" className="gap-1.5">
-                      <a href={wa(r.emp.phone_number, slipText(r.emp, key, r.s, deduct, net))} target="_blank" rel="noopener noreferrer">
+                  <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-muted/40 p-2.5 text-center text-sm">
+                    <div><p className="font-semibold">{days(r.s.payableDays)}</p><p className="text-[11px] text-muted-foreground">paid days</p></div>
+                    <div><p className="font-semibold">{money(Number(p.gross))}</p><p className="text-[11px] text-muted-foreground">earned</p></div>
+                    <div><p className="whitespace-nowrap font-semibold text-rose-600">{Number(p.advance_deducted) > 0 ? `−${money(Number(p.advance_deducted))}` : '—'}</p><p className="text-[11px] text-muted-foreground">advance cut</p></div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <span className="w-full text-xs text-muted-foreground">Saved {format(new Date(p.paid_on + 'T00:00:00'), 'd MMM')}</span>
+                    <Button variant="outline" size="sm" className="h-10 flex-1 gap-1.5" disabled={busy === r.emp.id} onClick={() => undo(r)}>
+                      <Undo2 className="h-4 w-4" />Undo
+                    </Button>
+                    <Button asChild variant="outline" size="sm" className="h-10 flex-1 gap-1.5">
+                      <a href={wa(r.emp.phone_number, slipText(r.emp, key, r.s, Number(p.advance_deducted), Number(p.net_paid)))} target="_blank" rel="noopener noreferrer">
                         <MessageCircle className="h-4 w-4" />Send slip
                       </a>
                     </Button>
@@ -200,62 +191,40 @@ const Salary = () => {
 
       {/* Run payroll popup */}
       <Dialog open={runOpen} onOpenChange={setRunOpen}>
-        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+        <DialogContent className="max-h-[92vh] w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl p-4 sm:max-w-2xl sm:p-6">
           <DialogHeader>
-            <DialogTitle>Run payroll – {monthLabel(key)}</DialogTitle>
-            <DialogDescription>Check everyone's salary. Tap an employee to see their calendar, then save.</DialogDescription>
+            <DialogTitle className="pr-6 text-left">Run payroll</DialogTitle>
+            <DialogDescription className="text-left">{monthLabel(key)} · tap an employee to see their calendar, then save.</DialogDescription>
           </DialogHeader>
-          <div className="grid grid-cols-3 gap-2">
-            <Stat label="Total earned" value={money(rows.reduce((t, r) => t + r.s.gross, 0))} tone="slate" />
-            <Stat label="Advance cut" value={money(rows.reduce((t, r) => t + deductionFor(r), 0))} tone="rose" />
-            <Stat label="Total net pay" value={money(totalNet)} tone="green" />
+          <div className="rounded-2xl bg-slate-900 p-4 text-white">
+            <p className="text-xs opacity-70">Total net pay</p>
+            <p className="text-3xl font-bold">{money(runNet)}</p>
+            <p className="mt-1 text-xs opacity-70">
+              Earned {money(rows.reduce((t, r) => t + r.s.gross, 0))} · Advance cut −{money(rows.reduce((t, r) => t + deductionFor(r), 0))}
+            </p>
           </div>
-          <div className="overflow-x-auto rounded-xl border">
-            <table className="w-full min-w-[34rem] text-sm">
-              <thead className="bg-muted/50 text-xs text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-2 text-left font-medium">Employee</th>
-                  <th className="px-2 py-2 text-right font-medium">Days</th>
-                  <th className="px-2 py-2 text-right font-medium">Earned</th>
-                  <th className="px-2 py-2 text-right font-medium">Advance cut</th>
-                  <th className="px-2 py-2 text-right font-medium">Net pay</th>
-                  <th className="w-8" />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map(r => {
-                  const d = deductionFor(r);
-                  return (
-                    <tr key={r.emp.id} className="cursor-pointer border-t hover:bg-muted/40" onClick={() => setDetailId(r.emp.id)}>
-                      <td className="px-3 py-3">
-                        <p className="font-medium">{r.emp.name}</p>
-                        {r.paid && <p className="text-[11px] font-medium text-emerald-700">Already paid</p>}
-                      </td>
-                      <td className="px-2 py-3 text-right">{r.s.payableDays % 1 === 0 ? r.s.payableDays : r.s.payableDays.toFixed(1)}</td>
-                      <td className="px-2 py-3 text-right">{money(r.s.gross)}</td>
-                      <td className="px-2 py-3 text-right text-rose-600">{d > 0 ? `−${money(d)}` : '—'}</td>
-                      <td className="px-2 py-3 text-right font-semibold text-emerald-700">{money(r.s.gross - d)}</td>
-                      <td className="pr-2"><ChevronRight className="h-4 w-4 text-muted-foreground" /></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot>
-                <tr className="border-t-2 bg-muted/40 font-semibold">
-                  <td className="px-3 py-3">Total</td>
-                  <td className="px-2 py-3 text-right">{rows.reduce((t, r) => t + r.s.payableDays, 0).toFixed(1).replace(/\.0$/, '')}</td>
-                  <td className="px-2 py-3 text-right">{money(rows.reduce((t, r) => t + r.s.gross, 0))}</td>
-                  <td className="px-2 py-3 text-right text-rose-600">−{money(rows.reduce((t, r) => t + deductionFor(r), 0))}</td>
-                  <td className="px-2 py-3 text-right text-emerald-700">{money(totalNet)}</td>
-                  <td />
-                </tr>
-              </tfoot>
-            </table>
+          <div className="divide-y rounded-xl border">
+            {rows.map(r => {
+              const d = deductionFor(r);
+              return (
+                <button key={r.emp.id} onClick={() => setDetailId(r.emp.id)} className="flex w-full items-center gap-3 p-3.5 text-left active:bg-muted/60">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-base font-semibold">{r.emp.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {days(r.s.payableDays)} days · earned {money(r.s.gross)}{d > 0 && ` · advance −${money(d)}`}
+                    </p>
+                    {r.paid && <p className="text-[11px] font-medium text-emerald-700">Already saved</p>}
+                  </div>
+                  <p className="text-lg font-bold text-emerald-700">{money(r.s.gross - d)}</p>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
+              );
+            })}
           </div>
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setRunOpen(false)}>Close</Button>
-            <Button onClick={saveRun} disabled={runSaving || rows.filter(r => !r.paid && r.s.gross > 0).length === 0}>
-              {runSaving ? 'Saving…' : rows.filter(r => !r.paid && r.s.gross > 0).length === 0 ? 'Everyone is paid' : `Save payroll (${money(unpaidNet)})`}
+            <Button variant="outline" className="h-12" onClick={() => setRunOpen(false)}>Close</Button>
+            <Button className="h-12 text-base" onClick={saveRun} disabled={runSaving || pending.length === 0}>
+              {runSaving ? 'Saving…' : pending.length === 0 ? 'Everything saved' : `Save payroll · ${money(pendingNet)}`}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -268,7 +237,7 @@ const Salary = () => {
         const d = deductionFor(r);
         return (
           <Dialog open onOpenChange={o => !o && setDetailId(null)}>
-            <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-md">
+            <DialogContent className="max-h-[92vh] w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl p-4 sm:max-w-md sm:p-6">
               <DialogHeader>
                 <DialogTitle>{r.emp.name}</DialogTitle>
                 <DialogDescription>{monthLabel(key)} · {money(Number(r.emp.daily_wage))} per day</DialogDescription>
@@ -276,19 +245,19 @@ const Salary = () => {
               <EmployeeCalendar year={year} month={month} employeeId={r.emp.id} records={attendance} />
               <CalendarLegend />
               <div className="space-y-1.5 rounded-xl bg-muted/40 p-3 text-sm">
-                <div className="flex justify-between"><span className="text-muted-foreground">Days</span><span>{breakdown(r.s)}</span></div>
+                <div className="flex justify-between gap-3"><span className="text-muted-foreground">Days</span><span className="text-right">{breakdown(r.s)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Salary earned</span><span className="font-semibold">{money(r.s.gross)}</span></div>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-muted-foreground">Advance cut <span className="text-xs">(owed {money(r.owed)})</span></span>
                   {r.paid || r.owed === 0 ? (
                     <span className="font-semibold text-rose-600">{d > 0 ? `−${money(d)}` : '—'}</span>
                   ) : (
-                    <Input type="number" inputMode="decimal" className="h-9 w-28 text-right" value={deductions[r.emp.id] ?? String(Math.min(r.owed, r.s.gross))} onChange={e => setDeductions(x => ({ ...x, [r.emp.id]: e.target.value }))} />
+                    <Input type="number" inputMode="decimal" className="h-10 w-28 text-right" value={deductions[r.emp.id] ?? String(Math.min(r.owed, r.s.gross))} onChange={e => setDeductions(x => ({ ...x, [r.emp.id]: e.target.value }))} />
                   )}
                 </div>
                 <div className="flex justify-between border-t pt-2 text-base"><span className="font-semibold">Net pay</span><span className="font-bold text-emerald-700">{money(r.s.gross - d)}</span></div>
               </div>
-              <DialogFooter><Button onClick={() => setDetailId(null)}>Back to payroll</Button></DialogFooter>
+              <DialogFooter><Button className="h-12" onClick={() => setDetailId(null)}>Back to payroll</Button></DialogFooter>
             </DialogContent>
           </Dialog>
         );

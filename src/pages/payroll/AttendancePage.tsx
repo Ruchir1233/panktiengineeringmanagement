@@ -104,9 +104,7 @@ const AttendancePage = () => {
     setBusy(null);
     if (error || !data) return toast.error('Could not save. Try again.');
     setAttendance(prev => [...prev.filter(a => !(a.employee_id === emp.id && a.date === ds)), data]);
-    toast.success(h > 0 ? `Full day + ${h} OT hrs saved` : 'OT hours removed');
   };
-  const mark2 = setOt;
 
   const markAllFull = async () => {
     const todo = employees.filter(e => !byKey.has(`${e.id}|${dateStr}`));
@@ -138,14 +136,14 @@ const AttendancePage = () => {
   return (
     <div>
       <PageHead title="Attendance" subtitle={view === 'day' ? 'Tap a button to mark. It saves instantly.' : view === 'month' ? 'Whole month at a glance. Tap a cell to open that day.' : 'One employee, full month calendar. Tap a date to change it.'}>
-        <div className="inline-flex rounded-full border bg-background p-0.5 shadow-sm">
-          <button onClick={() => setView('day')} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium', view === 'day' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
+        <div className="grid w-full grid-cols-3 rounded-full border bg-background p-0.5 shadow-sm sm:inline-grid sm:w-auto">
+          <button onClick={() => setView('day')} className={cn('flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium', view === 'day' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
             <CalendarDays className="h-4 w-4" />Day
           </button>
-          <button onClick={() => setView('month')} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium', view === 'month' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
+          <button onClick={() => setView('month')} className={cn('flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium', view === 'month' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
             <Grid3x3 className="h-4 w-4" />Month
           </button>
-          <button onClick={() => { setView('calendar'); if (!calEmp && employees[0]) setCalEmp(employees[0].id); }} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium', view === 'calendar' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
+          <button onClick={() => { setView('calendar'); if (!calEmp && employees[0]) setCalEmp(employees[0].id); }} className={cn('flex items-center justify-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium', view === 'calendar' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
             <CalendarRange className="h-4 w-4" />Employee
           </button>
         </div>
@@ -187,47 +185,75 @@ const AttendancePage = () => {
           <div className="space-y-3">
             {employees.map(emp => {
               const rec = byKey.get(`${emp.id}|${dateStr}`);
+              const off = busy === emp.id || busy === 'all';
+              const ot = rec?.attendance_type === 'full_day' ? Number(rec.hours || 0) : 0;
+              const big: { type: AType; label: string; on: string }[] = [
+                { type: 'full_day', label: 'Present', on: 'bg-emerald-600 text-white border-emerald-600' },
+                { type: 'half_day', label: 'Half', on: 'bg-amber-500 text-white border-amber-500' },
+                { type: 'absent', label: 'Absent', on: 'bg-rose-600 text-white border-rose-600' },
+              ];
               return (
-                <div key={emp.id} className="rounded-2xl border bg-background p-3.5 shadow-sm">
-                  <div className="mb-2.5 flex items-center justify-between gap-2">
-                    <p className="truncate font-semibold">{emp.name}</p>
-                    <span className={cn('rounded-full px-2.5 py-0.5 text-xs font-medium', rec ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-700')}>
-                      {rec ? (rec.attendance_type === 'hourly' ? `${Number(rec.hours)} hrs` : rec.attendance_type === 'full_day' && Number(rec.hours) > 0 ? `Full + ${Number(rec.hours)} OT hrs` : ATTENDANCE_LABEL[rec.attendance_type]) : 'Not marked'}
+                <div key={emp.id} className="rounded-2xl border bg-background p-3 shadow-sm">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <p className="truncate text-lg font-semibold">{emp.name}</p>
+                    <span className={cn('shrink-0 rounded-full px-3 py-1 text-xs font-medium', rec ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-700')}>
+                      {rec
+                        ? rec.attendance_type === 'hourly' ? `${Number(rec.hours)} hrs`
+                          : rec.attendance_type === 'full_day' && ot > 0 ? `Present + ${ot}h OT`
+                          : rec.attendance_type === 'full_day' ? 'Present' : ATTENDANCE_LABEL[rec.attendance_type]
+                        : 'Not marked'}
                     </span>
                   </div>
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {OPTIONS.map(o => {
-                      const active = rec?.attendance_type === o.type;
-                      return (
-                        <button
-                          key={o.type}
-                          disabled={busy === emp.id || busy === 'all'}
-                          onClick={() => {
-                            if (o.type === 'hourly') {
-                              setHoursFor(hoursFor === emp.id ? null : emp.id);
-                              setHoursValue(String(rec?.hours ?? 8));
-                            } else {
-                              setHoursFor(null);
-                              mark(emp, o.type);
-                            }
-                          }}
-                          className={cn(
-                            'rounded-xl border py-2.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60',
-                            active ? o.on : 'bg-background text-slate-700 hover:bg-muted'
-                          )}
-                        >
-                          {o.short}
-                        </button>
-                      );
-                    })}
+                  <div className="grid grid-cols-3 gap-2">
+                    {big.map(o => (
+                      <button
+                        key={o.type}
+                        disabled={off}
+                        onClick={() => { setHoursFor(null); mark(emp, o.type); }}
+                        className={cn(
+                          'h-14 rounded-xl border-2 text-base font-semibold transition active:scale-95 disabled:opacity-60',
+                          rec?.attendance_type === o.type ? o.on : 'bg-background text-slate-700'
+                        )}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {rec?.attendance_type === 'full_day' && (
+                    <div className="mt-2.5 flex items-center justify-between rounded-xl bg-blue-50 px-3 py-2">
+                      <span className="whitespace-nowrap text-sm font-medium text-blue-900">Extra OT hrs</span>
+                      <div className="flex items-center gap-2">
+                        <button disabled={off || ot <= 0} onClick={() => setOt(emp, Math.max(0, ot - 0.5))} className="h-10 w-10 rounded-full border-2 border-blue-300 bg-white text-xl font-bold text-blue-800 active:scale-95 disabled:opacity-40" aria-label="Less OT">−</button>
+                        <span className="w-12 text-center text-lg font-bold text-blue-900">{ot}</span>
+                        <button disabled={off || ot >= 16} onClick={() => setOt(emp, ot + 0.5)} className="h-10 w-10 rounded-full border-2 border-blue-300 bg-white text-xl font-bold text-blue-800 active:scale-95 disabled:opacity-40" aria-label="More OT">+</button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="mt-2 flex gap-2">
+                    {OPTIONS.filter(o => o.type === 'ot_day' || o.type === 'hourly').map(o => (
+                      <button
+                        key={o.type}
+                        disabled={off}
+                        onClick={() => {
+                          if (o.type === 'hourly') {
+                            setHoursFor(hoursFor === emp.id ? null : emp.id);
+                            setHoursValue(String(rec?.hours ?? 8));
+                          } else { setHoursFor(null); mark(emp, o.type); }
+                        }}
+                        className={cn('flex-1 rounded-lg border py-2 text-xs font-medium active:scale-95', rec?.attendance_type === o.type ? o.on : 'bg-muted/40 text-slate-600')}
+                      >
+                        {o.type === 'ot_day' ? 'Full OT day (1.5x)' : 'Only some hours'}
+                      </button>
+                    ))}
                   </div>
                   {hoursFor === emp.id && (
                     <div className="mt-2.5 flex items-center gap-2">
-                      <Input type="number" inputMode="decimal" step="0.5" min="0" max="24" value={hoursValue} onChange={e => setHoursValue(e.target.value)} className="h-10 w-28" />
+                      <Input type="number" inputMode="decimal" step="0.5" min="0" max="24" value={hoursValue} onChange={e => setHoursValue(e.target.value)} className="h-11 w-24 text-base" />
                       <span className="text-sm text-muted-foreground">hours worked</span>
                       <Button
-                        size="sm"
-                        className="ml-auto"
+                        className="ml-auto h-11"
                         onClick={() => {
                           const h = parseFloat(hoursValue);
                           if (isNaN(h) || h <= 0 || h > 24) return toast.error('Enter hours between 0 and 24');
@@ -238,9 +264,6 @@ const AttendancePage = () => {
                         Save
                       </Button>
                     </div>
-                  )}
-                  {rec?.attendance_type === 'full_day' && (
-                    <OtRow key={`${rec.id}-${rec.hours}`} current={Number(rec.hours || 0)} disabled={busy === emp.id} onSave={h => mark2(emp, h)} />
                   )}
                 </div>
               );

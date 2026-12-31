@@ -50,7 +50,7 @@ export function PageHead({ title, subtitle, children }: { title: string; subtitl
         <h2 className="text-xl font-bold tracking-tight sm:text-2xl">{title}</h2>
         {subtitle && <p className="text-sm text-muted-foreground">{subtitle}</p>}
       </div>
-      <div className="flex items-center gap-2">{children}</div>
+      <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">{children}</div>
     </div>
   );
 }
