@@ -7,7 +7,7 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export const dayLook = (r?: Attendance) => {
   if (!r) return { label: '', cls: 'bg-background text-muted-foreground' };
   switch (r.attendance_type) {
-    case 'full_day': return { label: 'Full', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+    case 'full_day': return { label: Number(r.hours) > 0 ? `F+${Number(r.hours)}` : 'Full', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
     case 'half_day': return { label: 'Half', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
     case 'ot_day': return { label: 'OT', cls: 'bg-blue-100 text-blue-800 border-blue-200' };
     case 'hourly': return { label: `${Number(r.hours || 0)}h`, cls: 'bg-violet-100 text-violet-800 border-violet-200' };

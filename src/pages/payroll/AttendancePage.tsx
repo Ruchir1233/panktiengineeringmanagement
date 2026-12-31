@@ -36,6 +36,29 @@ const cellStyle = (r?: Attendance) => {
   }
 };
 
+/** Extra overtime hours on top of a full day (paid at the employee's OT rate, 1.5x by default). */
+const OtRow = ({ current, onSave, disabled }: { current: number; onSave: (h: number) => void; disabled?: boolean }) => {
+  const [v, setV] = useState(current ? String(current) : '');
+  return (
+    <div className="mt-2.5 flex items-center gap-2 rounded-xl bg-blue-50 p-2">
+      <span className="text-sm font-medium text-blue-800">Extra OT hrs</span>
+      <Input type="number" inputMode="decimal" step="0.5" min="0" max="16" placeholder="0" value={v} onChange={e => setV(e.target.value)} className="h-9 w-20 bg-white" />
+      <Button
+        size="sm"
+        className="ml-auto"
+        disabled={disabled}
+        onClick={() => {
+          const h = v === '' ? 0 : parseFloat(v);
+          if (isNaN(h) || h < 0 || h > 16) return toast.error('Enter OT hours between 0 and 16');
+          onSave(h);
+        }}
+      >
+        Save OT
+      </Button>
+    </div>
+  );
+};
+
 const AttendancePage = () => {
   const [date, setDate] = useState(new Date());
   const [view, setView] = useState<'day' | 'month' | 'calendar'>('day');
@@ -69,11 +92,21 @@ const AttendancePage = () => {
       setAttendance(prev => prev.filter(a => a.id !== existing.id));
       return;
     }
-    const { data, error } = await saveAttendance(emp.id, ds, type, type === 'hourly' ? hours : null);
+    const { data, error } = await saveAttendance(emp.id, ds, type, type === 'hourly' || type === 'full_day' ? hours : null);
     setBusy(null);
     if (error || !data) return toast.error('Could not save. Try again.');
     setAttendance(prev => [...prev.filter(a => !(a.employee_id === emp.id && a.date === ds)), data]);
   };
+
+  const setOt = async (emp: Employee, h: number, ds: string = dateStr) => {
+    setBusy(emp.id);
+    const { data, error } = await saveAttendance(emp.id, ds, 'full_day', h > 0 ? h : null);
+    setBusy(null);
+    if (error || !data) return toast.error('Could not save. Try again.');
+    setAttendance(prev => [...prev.filter(a => !(a.employee_id === emp.id && a.date === ds)), data]);
+    toast.success(h > 0 ? `Full day + ${h} OT hrs saved` : 'OT hours removed');
+  };
+  const mark2 = setOt;
 
   const markAllFull = async () => {
     const todo = employees.filter(e => !byKey.has(`${e.id}|${dateStr}`));
@@ -159,7 +192,7 @@ const AttendancePage = () => {
                   <div className="mb-2.5 flex items-center justify-between gap-2">
                     <p className="truncate font-semibold">{emp.name}</p>
                     <span className={cn('rounded-full px-2.5 py-0.5 text-xs font-medium', rec ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-700')}>
-                      {rec ? (rec.attendance_type === 'hourly' ? `${Number(rec.hours)} hrs` : ATTENDANCE_LABEL[rec.attendance_type]) : 'Not marked'}
+                      {rec ? (rec.attendance_type === 'hourly' ? `${Number(rec.hours)} hrs` : rec.attendance_type === 'full_day' && Number(rec.hours) > 0 ? `Full + ${Number(rec.hours)} OT hrs` : ATTENDANCE_LABEL[rec.attendance_type]) : 'Not marked'}
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-1.5">
@@ -205,6 +238,9 @@ const AttendancePage = () => {
                         Save
                       </Button>
                     </div>
+                  )}
+                  {rec?.attendance_type === 'full_day' && (
+                    <OtRow key={`${rec.id}-${rec.hours}`} current={Number(rec.hours || 0)} disabled={busy === emp.id} onSave={h => mark2(emp, h)} />
                   )}
                 </div>
               );
@@ -333,6 +369,9 @@ const AttendancePage = () => {
                             Save as hours
                           </Button>
                         </div>
+                        {byKey.get(`${emp.id}|${editDate}`)?.attendance_type === 'full_day' && (
+                          <OtRow key={editDate + String(byKey.get(`${emp.id}|${editDate}`)?.hours)} current={Number(byKey.get(`${emp.id}|${editDate}`)?.hours || 0)} onSave={async h => { await setOt(emp, h, editDate); setEditDate(null); }} />
+                        )}
                         {byKey.get(`${emp.id}|${editDate}`) && (
                           <Button
                             variant="ghost"

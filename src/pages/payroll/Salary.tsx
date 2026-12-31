@@ -15,6 +15,7 @@ import { Empty, Loading, MonthPicker, PageHead, SetupNeeded, Stat, useMonth } fr
 const breakdown = (s: MonthSummary) => {
   const parts: string[] = [];
   if (s.full) parts.push(`${s.full} full`);
+  if (s.otHours) parts.push(`${s.otHours} OT hrs`);
   if (s.half) parts.push(`${s.half} half`);
   if (s.ot) parts.push(`${s.ot} OT`);
   if (s.hourlyHours) parts.push(`${s.hourlyHours} hrs`);
