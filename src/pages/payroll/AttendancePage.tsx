@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { CalendarDays, ChevronLeft, ChevronRight, Grid3x3, Check } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Grid3x3, Check, CalendarRange } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import EmployeeCalendar, { CalendarLegend } from '@/components/payroll/EmployeeCalendar';
+import { summarize } from '@/lib/payroll';
 import { clearAttendance, saveAttendance } from '@/lib/supabase';
 import { usePayroll } from '@/hooks/usePayroll';
 import { ATTENDANCE_LABEL, MONTH_NAMES, ymd } from '@/lib/payroll';
@@ -34,7 +38,10 @@ const cellStyle = (r?: Attendance) => {
 
 const AttendancePage = () => {
   const [date, setDate] = useState(new Date());
-  const [view, setView] = useState<'day' | 'month'>('day');
+  const [view, setView] = useState<'day' | 'month' | 'calendar'>('day');
+  const [calEmp, setCalEmp] = useState<string>('');
+  const [editDate, setEditDate] = useState<string | null>(null);
+  const [editHours, setEditHours] = useState('8');
   const [hoursFor, setHoursFor] = useState<string | null>(null);
   const [hoursValue, setHoursValue] = useState('8');
   const [busy, setBusy] = useState<string | null>(null);
@@ -51,21 +58,21 @@ const AttendancePage = () => {
   const shift = (days: number) => setDate(d => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days));
   const shiftMonth = (n: number) => setDate(d => new Date(d.getFullYear(), d.getMonth() + n, 1));
 
-  const mark = async (emp: Employee, type: AType, hours: number | null = null) => {
-    const existing = byKey.get(`${emp.id}|${dateStr}`);
+  const mark = async (emp: Employee, type: AType, hours: number | null = null, ds: string = dateStr) => {
+    const existing = byKey.get(`${emp.id}|${ds}`);
     setBusy(emp.id);
     // Tapping the active choice again clears it
     if (existing && existing.attendance_type === type && type !== 'hourly') {
-      const { error } = await clearAttendance(emp.id, dateStr);
+      const { error } = await clearAttendance(emp.id, ds);
       setBusy(null);
       if (error) return toast.error('Could not clear');
       setAttendance(prev => prev.filter(a => a.id !== existing.id));
       return;
     }
-    const { data, error } = await saveAttendance(emp.id, dateStr, type, type === 'hourly' ? hours : null);
+    const { data, error } = await saveAttendance(emp.id, ds, type, type === 'hourly' ? hours : null);
     setBusy(null);
     if (error || !data) return toast.error('Could not save. Try again.');
-    setAttendance(prev => [...prev.filter(a => !(a.employee_id === emp.id && a.date === dateStr)), data]);
+    setAttendance(prev => [...prev.filter(a => !(a.employee_id === emp.id && a.date === ds)), data]);
   };
 
   const markAllFull = async () => {
@@ -97,13 +104,16 @@ const AttendancePage = () => {
 
   return (
     <div>
-      <PageHead title="Attendance" subtitle={view === 'day' ? 'Tap a button to mark. It saves instantly.' : 'Whole month at a glance. Tap a cell to open that day.'}>
+      <PageHead title="Attendance" subtitle={view === 'day' ? 'Tap a button to mark. It saves instantly.' : view === 'month' ? 'Whole month at a glance. Tap a cell to open that day.' : 'One employee, full month calendar. Tap a date to change it.'}>
         <div className="inline-flex rounded-full border bg-background p-0.5 shadow-sm">
           <button onClick={() => setView('day')} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium', view === 'day' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
             <CalendarDays className="h-4 w-4" />Day
           </button>
           <button onClick={() => setView('month')} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium', view === 'month' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
             <Grid3x3 className="h-4 w-4" />Month
+          </button>
+          <button onClick={() => { setView('calendar'); if (!calEmp && employees[0]) setCalEmp(employees[0].id); }} className={cn('flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium', view === 'calendar' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>
+            <CalendarRange className="h-4 w-4" />Employee
           </button>
         </div>
       </PageHead>
@@ -201,7 +211,7 @@ const AttendancePage = () => {
             })}
           </div>
         </div>
-      ) : (
+      ) : view === 'month' ? (
         <div className="space-y-4">
           <div className="flex items-center justify-between rounded-2xl border bg-background p-2 shadow-sm">
             <Button variant="ghost" size="icon" onClick={() => shiftMonth(-1)}><ChevronLeft className="h-5 w-5" /></Button>
@@ -249,6 +259,101 @@ const AttendancePage = () => {
             </table>
           </div>
           <Button variant="ghost" size="sm" onClick={() => reload(true)}>Refresh</Button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <Select value={calEmp || employees[0]?.id} onValueChange={setCalEmp}>
+            <SelectTrigger className="h-11 bg-background"><SelectValue placeholder="Choose employee" /></SelectTrigger>
+            <SelectContent>{employees.map(e => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}</SelectContent>
+          </Select>
+          <div className="flex items-center justify-between rounded-2xl border bg-background p-2 shadow-sm">
+            <Button variant="ghost" size="icon" onClick={() => shiftMonth(-1)}><ChevronLeft className="h-5 w-5" /></Button>
+            <p className="font-semibold">{MONTH_NAMES[date.getMonth()]} {date.getFullYear()}</p>
+            <Button variant="ghost" size="icon" onClick={() => shiftMonth(1)}><ChevronRight className="h-5 w-5" /></Button>
+          </div>
+          {(() => {
+            const emp = employees.find(e => e.id === (calEmp || employees[0]?.id));
+            if (!emp) return null;
+            const sm = summarize(emp, attendance);
+            return (
+              <>
+                <div className="rounded-2xl border bg-background p-3 shadow-sm sm:p-4">
+                  <EmployeeCalendar
+                    year={date.getFullYear()}
+                    month={date.getMonth()}
+                    employeeId={emp.id}
+                    records={attendance}
+                    onDayClick={d => { setEditDate(d); const r = byKey.get(`${emp.id}|${d}`); setEditHours(String(r?.hours ?? 8)); }}
+                  />
+                </div>
+                <CalendarLegend />
+                <div className="grid grid-cols-3 gap-2 text-center sm:grid-cols-6">
+                  {[['Full', sm.full, 'bg-emerald-50 text-emerald-800'], ['Half', sm.half, 'bg-amber-50 text-amber-800'], ['OT days', sm.ot, 'bg-blue-50 text-blue-800'],
+                    ['Hours', sm.hourlyHours, 'bg-violet-50 text-violet-800'], ['Absent', sm.absent, 'bg-rose-50 text-rose-800'], ['Paid days', sm.payableDays % 1 === 0 ? sm.payableDays : sm.payableDays.toFixed(1), 'bg-slate-100 text-slate-800']].map(([l, v, c]) => (
+                    <div key={String(l)} className={cn('rounded-xl py-2', String(c))}>
+                      <p className="text-lg font-bold leading-none">{v}</p>
+                      <p className="mt-1 text-[11px]">{l}</p>
+                    </div>
+                  ))}
+                </div>
+                <Dialog open={!!editDate} onOpenChange={o => !o && setEditDate(null)}>
+                  <DialogContent className="sm:max-w-sm">
+                    <DialogHeader>
+                      <DialogTitle>{emp.name}</DialogTitle>
+                      <DialogDescription>{editDate && format(new Date(editDate + 'T00:00:00'), 'EEEE, d MMMM yyyy')}</DialogDescription>
+                    </DialogHeader>
+                    {editDate && (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-2">
+                          {OPTIONS.filter(o => o.type !== 'hourly').map(o => {
+                            const active = byKey.get(`${emp.id}|${editDate}`)?.attendance_type === o.type;
+                            return (
+                              <button
+                                key={o.type}
+                                onClick={async () => { await mark(emp, o.type, null, editDate); setEditDate(null); }}
+                                className={cn('rounded-xl border py-3 text-sm font-semibold', active ? o.on : 'bg-background hover:bg-muted')}
+                              >
+                                {ATTENDANCE_LABEL[o.type]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Input type="number" inputMode="decimal" step="0.5" value={editHours} onChange={e => setEditHours(e.target.value)} className="h-10 w-24" />
+                          <Button
+                            variant="outline"
+                            className="flex-1"
+                            onClick={async () => {
+                              const h = parseFloat(editHours);
+                              if (isNaN(h) || h <= 0 || h > 24) return toast.error('Enter hours between 0 and 24');
+                              await mark(emp, 'hourly', h, editDate);
+                              setEditDate(null);
+                            }}
+                          >
+                            Save as hours
+                          </Button>
+                        </div>
+                        {byKey.get(`${emp.id}|${editDate}`) && (
+                          <Button
+                            variant="ghost"
+                            className="w-full text-destructive hover:text-destructive"
+                            onClick={async () => {
+                              const { error } = await clearAttendance(emp.id, editDate);
+                              if (error) return toast.error('Could not clear');
+                              setAttendance(prev => prev.filter(a => !(a.employee_id === emp.id && a.date === editDate)));
+                              setEditDate(null);
+                            }}
+                          >
+                            Clear this day
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </DialogContent>
+                </Dialog>
+              </>
+            );
+          })()}
         </div>
       )}
     </div>
